@@ -39,11 +39,13 @@ DEFAULT_PAGE = "home"
 SETTINGS_PAGE = "options"
 # Pages de suivi du patrimoine (ne sont pas des portefeuilles)
 NETWORTH_PAGE, BUDGET_PAGE, LIABILITIES_PAGE, GOALS_PAGE = "networth", "budget", "liabilities", "goals"
+CALCULATORS_PAGE = "calculators"
 TRACKING_PAGES = [
     (NETWORTH_PAGE, "Patrimoine", "◈"),
     (BUDGET_PAGE, "Budget", "◧"),
     (LIABILITIES_PAGE, "Dettes", "↘"),
     (GOALS_PAGE, "Objectifs", "◎"),
+    (CALCULATORS_PAGE, "Calculateur", "∑"),
 ]
 RESERVED_PAGES = {DEFAULT_PAGE, SETTINGS_PAGE} | {key for key, _, _ in TRACKING_PAGES}
 
@@ -357,6 +359,9 @@ class PageManager:
         if page_name == GOALS_PAGE:
             from app.Ui.goals_page import GoalsPage
             return GoalsPage(self.content_frame, page_manager=self)
+        if page_name == CALCULATORS_PAGE:
+            from app.Ui.calculators_page import CalculatorsPage
+            return CalculatorsPage(self.content_frame, page_manager=self)
         return TemplatePage(self.content_frame, page_name, page_manager=self)
 
     def load_page(self, page_name: str):

@@ -14,6 +14,7 @@ Avant tout import qui remplace les données, une sauvegarde zip est créée dans
 
 import csv
 import io
+import json
 import os
 import zipfile
 from dataclasses import dataclass, field
@@ -31,13 +32,14 @@ from app.utils.finance_store import (
     save_liabilities, save_snapshots,
 )
 from app.utils.budget_store import get_budget, save_budget
+from app.utils.calc_store import get_calculations, save_calculations
 from app.utils.json_utils import (
     get_all_pages, get_data_dir, get_page_order_config, save_page_order, save_pages_config,
 )
 
 FORMAT = 'INVESTMENT-TRACKER-CSV-1'
 DELIMITER = ';'
-RESERVED = ('home', 'options', 'networth', 'budget', 'liabilities', 'goals')
+RESERVED = ('home', 'options', 'networth', 'budget', 'liabilities', 'goals', 'calculators')
 
 COLUMNS = [
     'record', 'page', 'asset_id', 'asset_name', 'asset_type', 'currency', 'item_id', 'date',
@@ -48,6 +50,7 @@ COLUMNS = [
     'monthly_contribution', 'expected_return', 'net_worth', 'assets', 'debt', 'partial',
     'scope', 'measure', 'link_page', 'link_asset', 'recurring', 'duration', 'color', 'planned',
     'category_id', 'mode', 'month',
+    'face_value', 'coupon_rate', 'coupon_frequency', 'maturity_date', 'unit',
 ]
 
 _TEXT_COLUMNS = {'asset_name', 'note', 'ticker', 'platform', 'label', 'page'}
@@ -152,7 +155,9 @@ def build_rows(base_currency: str = '') -> List[Dict[str, str]]:
                 monthly_rent=_num(asset.get('monthly_rent')),
                 monthly_charges=_num(asset.get('monthly_charges')),
                 closed=_bool(asset.get('closed')), closed_date=asset.get('closed_date') or '',
-                note=asset.get('notes') or '')
+                note=asset.get('notes') or '', face_value=_num(asset.get('face_value')),
+                coupon_rate=_num(asset.get('coupon_rate')), coupon_frequency=_num(asset.get('coupon_frequency')),
+                maturity_date=asset.get('maturity_date') or '', unit=asset.get('unit') or '')
             for o in asset.get('order_book') or []:
                 qty, price = to_float(o.get('quantity')), to_float(o.get('price'))
                 add(record='order', **common, currency=o.get('currency') or asset.get('currency', ''),
@@ -208,6 +213,11 @@ def build_rows(base_currency: str = '') -> List[Dict[str, str]]:
     for e in budget['incomes']:
         add(record='budget_income', item_id=e.get('id', ''), date=e.get('date', ''),
             amount=_num(e.get('amount')), note=e.get('note') or '')
+    for calc in get_calculations():
+        add(record='calculation', item_id=calc.get('id', ''), asset_name=calc.get('name', ''),
+            kind=calc.get('calculator_id', ''), date=calc.get('updated_at', ''),
+            note=json.dumps({'values': calc.get('values', {}), 'summary': calc.get('summary', []),
+                             'created_at': calc.get('created_at', '')}, ensure_ascii=False))
     for s in get_snapshots():
         add(record='snapshot', date=s.get('date', ''), currency=s.get('currency', ''),
             net_worth=_num(s.get('net_worth')), assets=_num(s.get('assets')),
@@ -246,6 +256,7 @@ class ImportData:
     snapshots: List[dict] = field(default_factory=list)
     budget: Dict[str, Any] = field(default_factory=lambda: {'categories': [], 'months': {}, 'expenses': [],
                                                            'incomes': [], 'default_income': None})
+    calculations: List[dict] = field(default_factory=list)
     base_currency: str = ''
 
     @property
@@ -261,6 +272,7 @@ class ImportData:
             'catégories budget': len(self.budget['categories']),
             'dépenses': len(self.budget['expenses']),
             'revenus saisis': len(self.budget['incomes']),
+            'calculs enregistrés': len(self.calculations),
             'instantanés': len(self.snapshots),
         }
 
@@ -334,6 +346,12 @@ def parse_export(blob: bytes, passphrase: Optional[str] = None) -> ImportData:
                 'monthly_rent': _parse_float(row.get('monthly_rent'), line, 'monthly_rent', errors),
                 'monthly_charges': _parse_float(row.get('monthly_charges'), line, 'monthly_charges', errors),
                 'notes': get(row, 'note') or None,
+                'face_value': _parse_float(row.get('face_value'), line, 'face_value', errors),
+                'coupon_rate': _parse_float(row.get('coupon_rate'), line, 'coupon_rate', errors),
+                'coupon_frequency': (int(_parse_float(row.get('coupon_frequency'), line, 'coupon_frequency', errors) or 0)
+                                     or None),
+                'maturity_date': _parse_date(row.get('maturity_date'), line, 'maturity_date', errors, required=False),
+                'unit': (row.get('unit') or '').strip() or None,
                 'closed': _parse_bool(row.get('closed') or ''),
                 'closed_date': (row.get('closed_date') or '').strip() or None,
             }
@@ -472,6 +490,21 @@ def parse_export(blob: bytes, passphrase: Optional[str] = None) -> ImportData:
                     data.budget['expenses'].append(entry)
                 else:
                     data.budget['incomes'].append(entry)
+        elif record == 'calculation':
+            try:
+                payload = json.loads(row.get('note') or '{}')
+                values = payload.get('values', {})
+                assert isinstance(values, dict)
+            except (ValueError, AssertionError):
+                errors.append(f"Ligne {line} : contenu du calcul enregistré illisible.")
+                continue
+            stamp = (row.get('date') or '').strip() or datetime.now().isoformat(timespec='seconds')
+            data.calculations.append({
+                'id': (row.get('item_id') or '').strip() or new_id(), 'name': get(row, 'asset_name'),
+                'calculator_id': (row.get('kind') or '').strip(), 'values': {k: str(v) for k, v in values.items()},
+                'summary': payload.get('summary', []), 'created_at': payload.get('created_at') or stamp,
+                'updated_at': stamp,
+            })
         elif record == 'snapshot':
             day = _parse_date(row.get('date'), line, 'date', errors)
             net = _parse_float(row.get('net_worth'), line, 'net_worth', errors, required=True)
@@ -533,6 +566,7 @@ def apply_import(data: ImportData, mode: str) -> Dict[str, Any]:
         save_goals(data.goals)
         save_snapshots(data.snapshots)
         save_budget(data.budget)
+        save_calculations(data.calculations)
         added.update(data.counts)
         return summary
 
@@ -601,6 +635,11 @@ def apply_import(data: ImportData, mode: str) -> Dict[str, Any]:
     if budget.get('default_income') is None:
         budget['default_income'] = data.budget.get('default_income')
     save_budget(budget)
+    calcs = get_calculations()
+    have = {x['id'] for x in calcs}
+    fresh_calcs = [x for x in data.calculations if x['id'] not in have]
+    if fresh_calcs:
+        save_calculations(calcs + fresh_calcs)
     snaps = get_snapshots()
     have = {x['date'] for x in snaps}
     fresh_snaps = [x for x in data.snapshots if x['date'] not in have]
@@ -610,6 +649,6 @@ def apply_import(data: ImportData, mode: str) -> Dict[str, Any]:
         'portefeuilles': len(new_pages), 'actifs': n_assets, 'ordres': n_orders, 'revenus': n_income,
         'dettes liées': n_loans, 'dettes libres': len(fresh), 'objectifs': len(fresh_goals),
         'catégories budget': n_budget['cat'], 'dépenses': n_budget['exp'], 'revenus saisis': n_budget['inc'],
-        'instantanés': len(fresh_snaps),
+        'calculs enregistrés': len(fresh_calcs), 'instantanés': len(fresh_snaps),
     })
     return summary

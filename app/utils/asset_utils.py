@@ -41,8 +41,25 @@ ASSET_TYPES: Dict[str, Dict[str, str]] = {
     'savings':     {'label': 'Livret / Épargne',  'short': 'Épargne',    'kind': 'savings', 'color': '#10b981'},
     'cash':        {'label': 'Compte courant / Liquidités', 'short': 'Cash', 'kind': 'savings', 'color': '#64748b'},
     'real_estate': {'label': 'Immobilier',        'short': 'Immo',       'kind': 'manual',  'color': '#ec4899'},
+    'bond':        {'label': 'Obligation',        'short': 'Oblig.',     'kind': 'manual',  'color': '#0ea5e9'},
+    'metal':       {'label': 'Métal précieux',    'short': 'Métaux',     'kind': 'market',  'color': '#eab308'},
+    'collectible': {'label': 'Objet rare / précieux', 'short': 'Objets', 'kind': 'manual',  'color': '#a855f7'},
     'other':       {'label': 'Autre actif',       'short': 'Autre',      'kind': 'manual',  'color': '#14b8a6'},
 }
+
+# Métaux précieux : les cours Yahoo (GC=F...) sont en prix par once troy ; la quantité de l'actif
+# peut être saisie en grammes ou en onces. Facteur = prix par unité choisie / prix par once.
+OUNCE_IN_GRAMS = 31.1034768
+METAL_UNITS = {'g': ('Grammes', 1.0 / OUNCE_IN_GRAMS), 'oz': ('Onces troy', 1.0)}
+METAL_TICKERS = [('GC=F', 'Or'), ('SI=F', 'Argent'), ('PL=F', 'Platine'), ('PA=F', 'Palladium')]
+BOND_FREQUENCIES = {1: 'Annuel', 2: 'Semestriel', 4: 'Trimestriel'}
+
+
+def metal_price_factor(asset: Dict[str, Any]) -> float:
+    """Facteur à appliquer au cours par once pour obtenir le prix par unité de l'actif (1 hors métaux)"""
+    if asset.get('type') != 'metal':
+        return 1.0
+    return METAL_UNITS.get(asset.get('unit') or 'oz', METAL_UNITS['oz'])[1]
 
 INCOME_KINDS = {
     'dividend': 'Dividende',
@@ -120,7 +137,12 @@ def create_asset(
     monthly_rent: Optional[float] = None,
     monthly_charges: Optional[float] = None,
     loans: Optional[List[Dict[str, Any]]] = None,
-    notes: Optional[str] = None
+    notes: Optional[str] = None,
+    face_value: Optional[float] = None,
+    coupon_rate: Optional[float] = None,
+    coupon_frequency: Optional[int] = None,
+    maturity_date: Optional[str] = None,
+    unit: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     Crée un nouvel asset
@@ -143,6 +165,9 @@ def create_asset(
         monthly_rent / monthly_charges: Loyer et charges mensuels (immobilier)
         loans: Dettes rattachées (create_loan)
         notes: Remarques libres
+        face_value / coupon_rate / coupon_frequency / maturity_date : obligation (nominal total à
+            l'échéance, coupon annuel en %, coupons par an : 1, 2 ou 4, date de remboursement)
+        unit: métal précieux, 'g' (grammes) ou 'oz' (onces troy)
 
     Returns:
         dict: L'asset complet (jamais de valeur calculée : P&L, PRU, etc.)
@@ -174,6 +199,11 @@ def create_asset(
         "manual_value_date": manual_value_date,
         "monthly_rent": monthly_rent,
         "monthly_charges": monthly_charges,
+        "face_value": face_value,
+        "coupon_rate": coupon_rate,
+        "coupon_frequency": coupon_frequency,
+        "maturity_date": maturity_date,
+        "unit": unit,
         "notes": notes,
         "closed": False,
         "closed_date": None,

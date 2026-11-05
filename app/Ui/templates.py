@@ -14,6 +14,7 @@ Tout est calculé à partir des ordres, des dettes et du dernier prix connu
 """
 
 import tkinter as tk
+from datetime import date
 from tkinter import ttk
 from typing import Dict, List, Optional
 
@@ -28,8 +29,12 @@ from app.Ui.widgets import (
     confirm, display_name, lbl, make_clickable, toast,
 )
 from app.backend.portfolio import AssetMetrics, load_page_metrics, summarize
+from app.math.bonds import coupon_dates
 from app.math.finance import is_buy, parse_date, parse_fees, to_float
-from app.utils import ASSET_TYPES, delete_order_by_id, get_assets, remove_asset_by_id
+from app.utils import (
+    ASSET_TYPES, BOND_FREQUENCIES, add_income_by_id, create_dividend, delete_order_by_id, get_assets,
+    remove_asset_by_id,
+)
 
 # Colonnes de la liste (largeur minimale, poids) : les mêmes pour l'en-tête et les lignes
 COLS = [(230, 5), (115, 2), (125, 2), (90, 1), (95, 1), (215, 0)]
@@ -447,8 +452,8 @@ class TemplatePage(BasePage):
         # --- Colonne 5 : actions
         c5 = tk.Frame(head, bg=surface)
         c5.grid(row=0, column=5, sticky='e')
-        buy_text = action_labels(m.kind, 'buy')[0]
-        sell_text = action_labels(m.kind, 'sell')[0]
+        buy_text = action_labels(m.kind, 'buy', m.type)[0]
+        sell_text = action_labels(m.kind, 'sell', m.type)[0]
         Button(c5, buy_text, lambda a=m.asset: self._order('buy', a),
                variant='success_soft', size='sm').pack(side=tk.LEFT, padx=(0, 6))
         if not m.closed:
@@ -473,7 +478,13 @@ class TemplatePage(BasePage):
         if m.kind == 'market':
             if m.closed:
                 return f"Position soldée · {m.n_orders} ordre{'s' if m.n_orders > 1 else ''}"
-            return f"{theme.quantity(m.quantity)} × PRU {theme.money(m.pru, cur)}"
+            unit = f" {m.unit}" if m.unit else ''
+            return f"{theme.quantity(m.quantity)}{unit} × PRU {theme.money(m.pru, cur)}{'/' + m.unit if m.unit else ''}"
+        if m.type == 'bond':
+            if m.closed:
+                return "Obligation vendue ou remboursée"
+            end = f" · échéance {fmt_date(m.maturity_date)}" if m.maturity_date else ''
+            return f"coupon {theme.number(m.coupon_rate or 0, 2)} %{end}"
         if m.kind == 'savings':
             return f"{theme.number(m.interest_rate or 0, 2)} % par an"
         if m.type == 'real_estate':
@@ -586,11 +597,14 @@ class TemplatePage(BasePage):
                 price_tile = ("Cours actuel", "Indisponible", "vérifiez le ticker ou actualisez", 'warning', 'warning')
             elif m.price is not None:
                 sub = (theme.pct(m.day_change_pct) + " sur la séance") if m.day_change_pct is not None else ''
-                price_tile = ("Cours actuel", money(m.price), sub, 'text', pc(m.day_change_pct))
+                price_tile = ("Cours actuel" + (f" (par {m.unit})" if m.unit else ''), money(m.price), sub,
+                              'text', pc(m.day_change_pct))
             else:
                 price_tile = ("Cours actuel", '—', '')
-            pos = [("Quantité", theme.quantity(m.quantity)),
-                   ("PRU", money(m.pru) if m.quantity else '—', "prix de revient moyen"),
+            unit = f" {m.unit}" if m.unit else ''
+            per = f" par {m.unit}" if m.unit else ''
+            pos = [("Quantité", theme.quantity(m.quantity) + unit),
+                   ("PRU", money(m.pru) if m.quantity else '—', "prix de revient moyen" + per),
                    price_tile,
                    ("Valeur actuelle", money(m.value)),
                    ("Investi", money(m.cost_basis), "coût de revient, frais inclus"),
@@ -608,8 +622,24 @@ class TemplatePage(BasePage):
         else:
             value_sub = (f"estimée le {self._short_date(m.manual_value_date)}" if m.manual_value_date
                          else "= prix de revient (non estimée)")
-            tiles = [("Prix de revient" if m.type == 'real_estate' else "Montant investi", money(m.cost_basis)),
-                     ("Valeur estimée", money(m.value), value_sub)]
+            if m.type == 'bond' and m.manual_value is None:
+                value_sub = "estimée : retour progressif au nominal"
+            tiles = [("Prix de revient" if m.type == 'real_estate' else
+                      ("Prix payé" if m.type in ('bond', 'collectible') else "Montant investi"), money(m.cost_basis)),
+                     ("Valeur estimée" if m.type != 'bond' else "Valeur actuelle", money(m.value), value_sub)]
+            if m.type == 'bond':
+                left = (f"dans {format_duration(int(m.bond_years_left * 365.25))}"
+                        if m.bond_years_left is not None and m.bond_years_left > 0 else "échue")
+                tiles += [("Nominal", money(m.face_value or 0), "remboursé à l'échéance"),
+                          ("Coupon", f"{theme.number(m.coupon_rate or 0, 2)} %",
+                           f"{money(m.bond_annual_coupon)} / an · {BOND_FREQUENCIES.get(m.coupon_frequency, '')}".strip()),
+                          ("Échéance", fmt_date(m.maturity_date) if m.maturity_date else '—', left),
+                          ("Rendement à l'échéance", theme.pct(m.bond_ytm, 2, signed=False),
+                           "depuis l'achat, coupons réinvestis", pc(m.bond_ytm), 'text_muted'),
+                          ("Rendement courant", theme.pct(m.bond_current_yield, 2, signed=False),
+                           "coupon annuel / valeur"),
+                          ("Prochain coupon", fmt_date(m.bond_next_coupon) if m.bond_next_coupon else '—',
+                           money(m.bond_annual_coupon / (m.coupon_frequency or 1)) if m.bond_next_coupon else '')]
             if m.type == 'real_estate':
                 tiles += [("Loyer mensuel", money(m.monthly_rent)),
                           ("Charges mensuelles", money(m.monthly_charges)),
@@ -620,8 +650,14 @@ class TemplatePage(BasePage):
                            pc(m.monthly_cashflow), 'text_muted')]
             self._tiles(wrap, tiles + since)
             if not m.closed:
-                Button(wrap, "Mettre à jour la valeur estimée", lambda a=m.asset: self._update_value(a),
-                       variant='secondary', size='sm').pack(anchor='w', pady=(0, theme.pad(8)))
+                row_btn = tk.Frame(wrap, bg=surface)
+                row_btn.pack(anchor='w', pady=(0, theme.pad(8)))
+                label = "Mettre à jour le cours" if m.type == 'bond' else "Mettre à jour la valeur estimée"
+                Button(row_btn, label, lambda a=m.asset: self._update_value(a),
+                       variant='secondary', size='sm').pack(side=tk.LEFT, padx=(0, 8))
+                if m.type == 'bond':
+                    Button(row_btn, "Enregistrer les coupons échus", lambda a=m.asset: self._register_coupons(a),
+                           variant='secondary', size='sm').pack(side=tk.LEFT)
 
         # ---- Actions sur l'actif
         actions = tk.Frame(wrap, bg=surface)
@@ -694,8 +730,9 @@ class TemplatePage(BasePage):
             gross = qty * price
             fees = parse_fees(order.get('fees'), gross)
             total = gross + fees if buy else gross - fees
-            word = action_labels(m.kind, 'buy' if buy else 'sell')[1].upper()
-            detail = f"{theme.quantity(qty)} × {theme.money(price, cur)}" if m.kind == 'market' else ''
+            word = action_labels(m.kind, 'buy' if buy else 'sell', m.type)[1].upper()
+            detail = (f"{theme.quantity(qty)}{(' ' + m.unit) if m.unit else ''} × {theme.money(price, cur)}"
+                      if m.kind == 'market' else '')
             pad = (theme.pad(4), theme.pad(4))
             lbl(table, fmt_date(d) if d else '—', 11, bg=surface).grid(row=r, column=0, sticky='w', pady=pad)
             tag = tk.Frame(table, bg=surface)
@@ -730,6 +767,29 @@ class TemplatePage(BasePage):
         choices = [(self.page_name, a) for a in get_assets(self.page_name) if not a.get('closed')]
         IncomeDialog(self.frame, self.refresh_assets_table, choices, (self.page_name, asset['id']))
 
+    def _register_coupons(self, asset: dict):
+        """Crée les coupons échus depuis l'achat qui ne sont pas encore enregistrés (intérêts)"""
+        maturity = parse_date(asset.get('maturity_date'))
+        orders = [parse_date(o.get('date')) for o in asset.get('order_book') or [] if parse_date(o.get('date'))]
+        face, rate = to_float(asset.get('face_value')), to_float(asset.get('coupon_rate'))
+        if not maturity or not orders or face <= 0:
+            toast(self.frame, "Renseignez le nominal, le coupon et l'échéance (✎) d'abord", 'error')
+            return
+        freq = int(asset.get('coupon_frequency') or 1)
+        today = date.today()
+        existing = {parse_date(d.get('date')) for d in asset.get('dividends') or [] if d.get('kind') == 'interest'}
+        created = 0
+        for d in coupon_dates(maturity, freq, min(orders), min(today, maturity)):
+            if d in existing:
+                continue
+            entry = create_dividend(face * rate / 100.0 / freq, d.isoformat(), asset.get('currency') or '',
+                                    kind='interest', note="Coupon")
+            add_income_by_id(self.page_name, asset['id'], entry)
+            created += 1
+        self.refresh_assets_table()
+        toast(self.frame, f"{created} coupon(s) enregistré(s)" if created else "Aucun coupon échu à ajouter",
+              'success' if created else 'info')
+
     def _update_value(self, asset: dict):
         ValueDialog(self.frame, self.page_name, asset, self.refresh_assets_table)
 
@@ -749,7 +809,7 @@ class TemplatePage(BasePage):
 
     def _delete_order(self, m: AssetMetrics, order: dict):
         d = parse_date(order.get('date'))
-        word = action_labels(m.kind, 'buy' if is_buy(order.get('type')) else 'sell')[1].lower()
+        word = action_labels(m.kind, 'buy' if is_buy(order.get('type')) else 'sell', m.type)[1].lower()
         confirm(
             self.frame, "Supprimer l'ordre",
             f"Supprimer ce {word} du {fmt_date(d) if d else '—'} ? "

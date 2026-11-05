@@ -16,7 +16,8 @@ from app.math.finance import (
     LoanState, compute_position, loan_state, parse_date, savings_value,
     sorted_orders, to_float, xirr,
 )
-from app.utils import ASSET_TYPES, asset_kind, get_assets
+from app.math.bonds import accreted_value, bond_ytm, next_coupon
+from app.utils import ASSET_TYPES, asset_kind, get_assets, metal_price_factor
 from app.utils.json_utils import get_all_pages
 from app.backend.prices import prices as price_service
 
@@ -94,6 +95,20 @@ class AssetMetrics:
     pnl_after_debt: Optional[float] = None    # P&L - intérêts - assurance
     equity_return_pct: Optional[float] = None  # P&L après dette / apport
 
+    # Obligations
+    face_value: Optional[float] = None
+    coupon_rate: Optional[float] = None
+    coupon_frequency: Optional[int] = None
+    maturity_date: Optional[date] = None
+    bond_ytm: Optional[float] = None          # rendement à l'échéance depuis l'achat, en %
+    bond_current_yield: Optional[float] = None
+    bond_annual_coupon: float = 0.0
+    bond_years_left: Optional[float] = None
+    bond_next_coupon: Optional[date] = None
+
+    # Métaux précieux
+    unit: Optional[str] = None                # 'g' ou 'oz'
+
     weight: float = 0.0                       # part de la valeur de la page (même devise)
 
 
@@ -151,8 +166,9 @@ def compute_asset_metrics(asset: Dict[str, Any], today: Optional[date] = None,
         if pos.quantity <= 0:
             m.value = 0.0
         elif info_price:
-            m.price, m.price_time = info_price.price, info_price.timestamp
-            m.value = pos.quantity * info_price.price
+            factor = metal_price_factor(asset)          # métaux : cours par once -> prix par unité (g ou oz)
+            m.price, m.price_time = info_price.price * factor, info_price.timestamp
+            m.value = pos.quantity * m.price
             if info_price.previous_close:
                 m.day_change_pct = (info_price.price / info_price.previous_close - 1.0) * 100.0
         else:
@@ -165,7 +181,13 @@ def compute_asset_metrics(asset: Dict[str, Any], today: Optional[date] = None,
         manual = asset.get('manual_value')
         m.manual_value = to_float(manual) if manual not in (None, '') else None
         m.manual_value_date = asset.get('manual_value_date')
-        m.value = m.manual_value if m.manual_value is not None else pos.cost_basis
+        if m.manual_value is not None:
+            m.value = m.manual_value
+        elif type_key == 'bond':     # sans cours saisi : le prix se rapproche du nominal jusqu'à l'échéance
+            m.value = accreted_value(pos.cost_basis, to_float(asset.get('face_value')), pos.first_date,
+                                     parse_date(asset.get('maturity_date')), on)
+        else:
+            m.value = pos.cost_basis
 
     # --- Performance
     value_known = not m.price_missing
@@ -219,6 +241,30 @@ def compute_asset_metrics(asset: Dict[str, Any], today: Optional[date] = None,
             m.pnl_after_debt = m.total_pnl - m.interest_paid - m.insurance_paid
             if m.own_funds and m.own_funds > 0:
                 m.equity_return_pct = m.pnl_after_debt / m.own_funds * 100.0
+
+    # --- Métaux : unité de quantité
+    if type_key == 'metal':
+        m.unit = asset.get('unit') or 'oz'
+
+    # --- Obligations : rendement à l'échéance, coupon, échéance
+    if type_key == 'bond':
+        face = to_float(asset.get('face_value'))
+        m.face_value = face or None
+        m.coupon_rate = to_float(asset.get('coupon_rate'))
+        m.coupon_frequency = int(asset.get('coupon_frequency') or 1)
+        m.maturity_date = parse_date(asset.get('maturity_date'))
+        m.bond_annual_coupon = face * m.coupon_rate / 100.0
+        base_price = m.value if m.value > 0 else pos.cost_basis
+        if base_price > 0:
+            m.bond_current_yield = m.bond_annual_coupon / base_price * 100.0
+        if m.maturity_date:
+            m.bond_years_left = max(0.0, (m.maturity_date - today).days / 365.25)
+            if not closed:
+                m.bond_next_coupon = next_coupon(m.maturity_date, m.coupon_frequency, today)
+            if pos.first_date and pos.total_bought > 0 and face > 0:
+                rate = bond_ytm(pos.total_bought, face, m.coupon_rate, m.coupon_frequency,
+                                pos.first_date, m.maturity_date)
+                m.bond_ytm = rate * 100.0 if rate is not None else None
 
     # --- Immobilier : rendement et cash-flow
     if type_key == 'real_estate':
@@ -282,7 +328,7 @@ def summarize(metrics: List[AssetMetrics]) -> List[CurrencyTotals]:
     return sorted(by_cur.values(), key=lambda t: (t.net_value, t.value), reverse=True)
 
 
-RESERVED_PAGES = ('home', 'options', 'networth', 'budget', 'liabilities', 'goals')
+RESERVED_PAGES = ('home', 'options', 'networth', 'budget', 'liabilities', 'goals', 'calculators')
 
 
 def all_assets() -> List[Dict[str, Any]]:

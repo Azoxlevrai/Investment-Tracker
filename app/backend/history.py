@@ -22,7 +22,8 @@ from app.math.finance import (
     compute_position, is_buy, is_sell, loan_state, parse_date, parse_fees,
     savings_value, to_float, xirr,
 )
-from app.utils import asset_kind, get_assets
+from app.math.bonds import accreted_value
+from app.utils import asset_kind, get_assets, metal_price_factor
 from app.utils.finance_store import get_liabilities, get_snapshots, record_snapshot
 from app.utils.json_utils import get_all_pages
 
@@ -119,17 +120,18 @@ def asset_value_at(asset: dict, on: date, ctx: Context) -> float:
         ticker = (asset.get('ticker') or '').strip()
         currency = asset.get('currency') or ctx.base
         price = None
+        factor = metal_price_factor(asset)
         if on >= ctx.today:
             info = ctx.prices.price_for(ticker, currency)
             if info:
-                return pos.quantity * info.price
+                return pos.quantity * info.price * factor
         if ticker:
             close = ctx.hist.close_at(ticker, on)
             if close is not None:
                 quote_cur = ((ctx.prices.quotes.get(ticker) or {}).get('currency')
                              or ctx.hist.currency(ticker) or currency)
                 rate = ctx.fx(quote_cur, currency, on)
-                price = close * (rate if rate is not None else 1.0)
+                price = close * (rate if rate is not None else 1.0) * factor
         return pos.quantity * price if price is not None else pos.cost_basis
 
     pos = compute_position(orders, cash_mode=True)
@@ -139,6 +141,9 @@ def asset_value_at(asset: dict, on: date, ctx: Context) -> float:
     # valeur estimée à la main : interpolation linéaire entre le prix de revient et la valeur estimée
     manual = asset.get('manual_value')
     if manual in (None, ''):
+        if asset.get('type') == 'bond':
+            return accreted_value(pos.cost_basis, to_float(asset.get('face_value')), pos.first_date,
+                                  parse_date(asset.get('maturity_date')), on)
         return pos.cost_basis
     manual = to_float(manual)
     full = compute_position(asset.get('order_book') or [], cash_mode=True).cost_basis

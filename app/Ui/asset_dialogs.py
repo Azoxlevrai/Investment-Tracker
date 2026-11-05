@@ -13,16 +13,17 @@ enregistré dans le carnet d'ordres de l'actif.
 
 import tkinter as tk
 from datetime import date, datetime
+from tkinter import ttk
 from typing import Callable, Dict, List, Optional
 
 from app.Ui.theme import theme
 from app.Ui.widgets import (
-    Badge, Button, Card, Modal, Segmented, Switch, TextInput, display_name, lbl, toast,
+    Badge, Button, Card, F, Modal, Segmented, Switch, TextInput, display_name, lbl, toast,
 )
 from app.backend.portfolio import compute_asset_metrics
 from app.math.finance import compute_position, parse_date
 from app.utils import (
-    ASSET_TYPES, add_asset_to_page, add_order_by_id, asset_kind, create_asset,
+    ASSET_TYPES, BOND_FREQUENCIES, METAL_TICKERS, METAL_UNITS, add_asset_to_page, add_order_by_id, asset_kind, create_asset,
     create_loan, create_order, get_asset_by_id, update_asset_by_id,
 )
 
@@ -146,8 +147,10 @@ def show_error(label: tk.Label, error: FormError):
 # ----------------------------------------------------------------------
 # Libellés des actions selon le type d'actif
 # ----------------------------------------------------------------------
-def action_labels(kind: str, side: str) -> tuple:
+def action_labels(kind: str, side: str, asset_type: Optional[str] = None) -> tuple:
     """(texte du bouton, nom de l'ordre, titre du dialogue) pour 'buy' / 'sell'"""
+    if asset_type in ('bond', 'collectible'):
+        return {'buy': ('Acheter', 'Achat', 'Acheter'), 'sell': ('Vendre', 'Vente', 'Vendre')}[side]
     table = {
         'market': {'buy': ('Acheter', 'Achat', 'Acheter'), 'sell': ('Vendre', 'Vente', 'Vendre')},
         'savings': {'buy': ('Verser', 'Versement', 'Effectuer un versement'),
@@ -165,6 +168,9 @@ TYPE_HINTS = {
     'savings': "Livret, fonds euros… : la valeur est calculée avec le taux et vos versements.",
     'cash': "Compte courant, espèces, liquidités : le solde compte dans votre patrimoine.",
     'real_estate': "Bien immobilier : valeur estimée à mettre à jour, loyers et prêt possibles.",
+    'bond': "Obligation : coupon, échéance et rendement à l'échéance calculés ; sans cours saisi, la valeur se rapproche du nominal.",
+    'metal': "Or, argent, platine, palladium : physique ou ETC ; le prix vient du cours (GC=F, SI=F…) converti dans votre devise.",
+    'collectible': "Montre, art, vin, voiture de collection, bijou… : vous estimez vous-même la valeur.",
     'other': "Tout actif dont vous estimez vous-même la valeur (société, objet, créance…).",
 }
 
@@ -183,6 +189,9 @@ class AssetFormDialog:
         self.inputs: Dict[str, TextInput] = {}
         self.type_inputs: Dict[str, TextInput] = {}
         self.loan_cards: List[dict] = []
+        self._kept: Dict[str, str] = {}
+        self.unit = (asset or {}).get('unit') or 'g'
+        self.freq = int((asset or {}).get('coupon_frequency') or 1)
         surface = theme.c('surface')
 
         title = "Modifier l'actif" if self.edit else "Ajouter un actif"
@@ -200,8 +209,13 @@ class AssetFormDialog:
                   ASSET_TYPES[self.type_key]['color']).pack(side=tk.LEFT, padx=8)
         else:
             lbl(body, "Type d'actif", 10, 'bold', 'text_muted').pack(anchor='w', pady=(0, 4))
-            Segmented(body, [(k, v['short']) for k, v in ASSET_TYPES.items()],
-                      self.type_key, self._on_type).pack(anchor='w')
+            self._type_keys = list(ASSET_TYPES)
+            self.type_combo = ttk.Combobox(body, values=[v['label'] for v in ASSET_TYPES.values()],
+                                           state='readonly', font=F(11))
+            self.type_combo.current(self._type_keys.index(self.type_key))
+            self.type_combo.pack(fill=tk.X)
+            self.type_combo.bind('<<ComboboxSelected>>',
+                                 lambda e: self._on_type(self._type_keys[self.type_combo.current()]))
             self.type_hint = lbl(body, TYPE_HINTS[self.type_key], 10, color='text_muted')
             self.type_hint.pack(anchor='w', pady=(6, theme.pad(14)))
 
@@ -217,6 +231,8 @@ class AssetFormDialog:
             ('currency', "Devise", True, a.get('currency') or theme.s['default_currency'], "EUR"),
             ('tax_rate', "Taux d'imposition % (optionnel)", False, fmt_input(tax), "ex. 30"),
         ], self.inputs, self._submit)
+        add_fields(body, [('notes', "Remarque / description (optionnel)", False, a.get('notes') or '',
+                           "ex. Montre 1985, coffre en banque, lot n°3")], self.inputs, self._submit)
 
         # --- Champs propres au type
         self.type_frame = tk.Frame(body, bg=surface)
@@ -246,9 +262,28 @@ class AssetFormDialog:
     # ------------------------------------------------------------------
     def _on_type(self, key: str):
         self.type_key = key
+        self._kept = {}
         self.type_hint.config(text=TYPE_HINTS[key])
         self._build_type_fields()
         self.modal.fit()
+
+    def _rebuild_keeping_values(self):
+        """Reconstruit les champs du type en conservant ce qui est déjà saisi (changement d'unité, de fréquence)"""
+        self._kept = {k: v.get() for k, v in self.type_inputs.items()}
+        self._build_type_fields()
+        self.modal.fit()
+
+    def _set_unit(self, key: str):
+        self.unit = key
+        self._rebuild_keeping_values()
+
+    def _set_freq(self, key: int):
+        self.freq = key
+        self._rebuild_keeping_values()
+
+    def _fill_ticker(self, ticker: str):
+        if 'ticker' in self.type_inputs:
+            self.type_inputs['ticker'].set(ticker)
 
     def _build_type_fields(self):
         for w in self.type_frame.winfo_children():
@@ -258,10 +293,33 @@ class AssetFormDialog:
         kind = ASSET_TYPES[t]['kind']
         today = fmt_date(date.today())
 
-        def row(*specs):
-            add_fields(f, list(specs), self.type_inputs, self._submit)
+        kept = self._kept
 
-        if kind == 'market':
+        def row(*specs):
+            specs = [(k, lab, req, kept.get(k, val), ph) for k, lab, req, val, ph in specs]
+            add_fields(f, specs, self.type_inputs, self._submit)
+
+        if t == 'metal':
+            lbl(f, "Métal", 10, 'bold', 'text_muted', bg=f.cget('bg')).pack(anchor='w', pady=(0, 4))
+            Segmented(f, [(code, name) for code, name in METAL_TICKERS], kept.get('ticker') or a.get('ticker') or '',
+                      self._fill_ticker).pack(anchor='w', pady=(0, theme.pad(12)))
+            row(('ticker', "Ticker du cours (par once)", False, a.get('ticker') or 'GC=F', "ex. GC=F pour l'or"))
+            if edit:
+                lbl(f, f"Quantité saisie en : {METAL_UNITS.get(self.unit, ('',))[0].lower()} (non modifiable : "
+                       "vos ordres sont enregistrés dans cette unité)", 10, color='text_muted',
+                    bg=f.cget('bg')).pack(anchor='w', pady=(0, theme.pad(12)))
+            else:
+                lbl(f, "Quantité saisie en", 10, 'bold', 'text_muted', bg=f.cget('bg')).pack(anchor='w', pady=(0, 4))
+                Segmented(f, [(k, v[0]) for k, v in METAL_UNITS.items()], self.unit, self._set_unit).pack(
+                    anchor='w', pady=(0, theme.pad(12)))
+            if not edit:
+                u = self.unit
+                section_title(f, "Premier achat")
+                row(('quantity', f"Quantité ({u})", True, '', ''),
+                    ('price', f"Prix d'achat par {u}", True, '', ''),
+                    ('fees', "Frais (optionnel)", False, '', ''))
+                row(('date', "Date de l'achat", True, today, "JJ/MM/AAAA"))
+        elif kind == 'market':
             row(('ticker', "Ticker (pour les prix en ligne)", False, a.get('ticker') or '',
                  "ex. AAPL, IWDA.AS, BTC-USD"))
             if not edit:
@@ -278,6 +336,22 @@ class AssetFormDialog:
                 section_title(f, "Solde initial" if cash else "Premier versement")
                 row(('amount', "Solde" if cash else "Montant versé", True, '', ''),
                     ('date', "Date", True, today, "JJ/MM/AAAA"))
+        elif t == 'bond':
+            section_title(f, "Caractéristiques de l'obligation")
+            row(('face_value', "Nominal total (remboursé à l'échéance)", True, fmt_input(a.get('face_value')), ''),
+                ('coupon_rate', "Coupon annuel %", True, fmt_input(a.get('coupon_rate')), "ex. 3,5"),
+                ('maturity_date', "Échéance", True,
+                 fmt_date(parse_date(a.get('maturity_date'))) if a.get('maturity_date') else '', "JJ/MM/AAAA"))
+            lbl(f, "Fréquence des coupons", 10, 'bold', 'text_muted', bg=f.cget('bg')).pack(anchor='w', pady=(0, 4))
+            Segmented(f, list(BOND_FREQUENCIES.items()), self.freq, self._set_freq).pack(
+                anchor='w', pady=(0, theme.pad(12)))
+            if not edit:
+                section_title(f, "Achat")
+                row(('amount', "Prix payé (montant total)", True, '', ''),
+                    ('fees', "Frais (optionnel)", False, '', ''),
+                    ('date', "Date d'achat", True, today, "JJ/MM/AAAA"))
+            row(('manual_value', "Valeur de marché actuelle (optionnel)", False,
+                 fmt_input(a.get('manual_value')), "vide = estimée jusqu'au nominal"))
         elif t == 'real_estate':
             if not edit:
                 section_title(f, "Acquisition")
@@ -290,14 +364,15 @@ class AssetFormDialog:
                 ('monthly_rent', "Loyer mensuel", False, fmt_input(a.get('monthly_rent')), ''),
                 ('monthly_charges', "Charges mensuelles", False, fmt_input(a.get('monthly_charges')),
                  "taxe foncière, copro…"))
-        else:  # other
+        else:  # other, collectible
             if not edit:
                 section_title(f, "Investissement")
-                row(('amount', "Montant investi", True, '', ''),
-                    ('date', "Date de l'investissement", True, today, "JJ/MM/AAAA"))
+                row(('amount', "Prix d'achat" if t == 'collectible' else "Montant investi", True, '', ''),
+                    ('date', "Date d'achat" if t == 'collectible' else "Date de l'investissement",
+                     True, today, "JJ/MM/AAAA"))
             section_title(f, "Valeur")
             row(('manual_value', "Valeur estimée actuelle", False, fmt_input(a.get('manual_value')),
-                 "vide = montant investi"))
+                 "vide = prix d'achat" if t == 'collectible' else "vide = montant investi"))
 
     # ------------------------------------------------------------------
     # Dettes
@@ -405,6 +480,7 @@ class AssetFormDialog:
             'name': name, 'currency': currency,
             'platform': read_text(self.inputs, 'platform') or None,
             'tax_rate': (tax / 100.0) if tax else None,
+            'notes': read_text(self.inputs, 'notes') or None,
         }
 
     def _type_fields(self) -> dict:
@@ -414,12 +490,20 @@ class AssetFormDialog:
         if ASSET_TYPES[t]['kind'] == 'market':
             ticker = read_text(ti, 'ticker')
             fields['ticker'] = ticker.upper() if ticker else None
+            if t == 'metal':
+                fields['unit'] = self.unit
         elif ASSET_TYPES[t]['kind'] == 'savings':
             fields['interest_rate'] = read_number(ti, 'interest_rate', "Le taux annuel",
                                                   required=(t != 'cash'), minimum=0) or 0.0
         else:
             value = read_number(ti, 'manual_value', "La valeur estimée", required=False, minimum=0)
             fields['manual_value'] = value
+            if t == 'bond':
+                fields['face_value'] = read_number(ti, 'face_value', "Le nominal", strictly_positive=True)
+                fields['coupon_rate'] = read_number(ti, 'coupon_rate', "Le coupon", minimum=0)
+                fields['coupon_frequency'] = self.freq
+                fields['maturity_date'] = read_date(ti, 'maturity_date', "L'échéance",
+                                                    allow_future=True).isoformat()
             if t == 'real_estate':
                 fields['monthly_rent'] = read_number(ti, 'monthly_rent', "Le loyer", required=False, minimum=0)
                 fields['monthly_charges'] = read_number(ti, 'monthly_charges', "Les charges",
@@ -440,7 +524,10 @@ class AssetFormDialog:
             order = create_order('buy', qty, price, date=order_date, fees=fees, currency=common['currency'])
         else:
             amount = read_number(ti, 'amount', "Le montant", strictly_positive=True)
-            fees = read_number(ti, 'fees', "Les frais", required=False, minimum=0) if t == 'real_estate' else None
+            fees = (read_number(ti, 'fees', "Les frais", required=False, minimum=0)
+                    if t in ('real_estate', 'bond') else None)
+            if t == 'bond' and parse_date(fields['maturity_date']) <= parse_date(order_date):
+                raise FormError("L'échéance doit être postérieure à la date d'achat.", 'maturity_date', ti)
             order = create_order('buy', amount, 1.0, date=order_date, fees=fees, currency=common['currency'])
 
         loans = self._collect_loans()
@@ -482,7 +569,10 @@ class OrderDialog:
         self.inputs: Dict[str, TextInput] = {}
         self.metrics = compute_asset_metrics(asset)
         surface = theme.c('surface')
-        _, self.order_word, title = action_labels(self.kind, side)
+        self.asset_type = asset.get('type')
+        _, self.order_word, title = action_labels(self.kind, side, self.asset_type)
+        unit = (asset.get('unit') or 'oz') if self.asset_type == 'metal' else ''
+        self.unit_text = f" {unit}" if unit else ''
 
         self.modal = Modal(widget, f"{title}", asset.get('name', ''), width=560)
         body = self.modal.body
@@ -494,14 +584,15 @@ class OrderDialog:
             if sell:
                 hold_row = tk.Frame(body, bg=surface)
                 hold_row.pack(fill=tk.X, pady=(0, theme.pad(12)))
-                lbl(hold_row, f"Vous détenez {theme.quantity(held)} · PRU {theme.money(self.metrics.pru, self.currency)}",
+                lbl(hold_row, f"Vous détenez {theme.quantity(held)}{self.unit_text} · PRU {theme.money(self.metrics.pru, self.currency)}{'/' + unit if unit else ''}",
                     11, color='text_muted').pack(side=tk.LEFT)
                 Button(hold_row, "Tout vendre", self._fill_all, variant='secondary',
                        size='sm').pack(side=tk.RIGHT)
             default_price = fmt_input(round(self.metrics.price, 6)) if self.metrics.price else ''
             add_fields(body, [('date', "Date de l'ordre", True, today, "JJ/MM/AAAA"),
-                              ('quantity', "Quantité", True, '', ''),
-                              ('price', f"Prix unitaire ({self.currency})", True, default_price, '')],
+                              ('quantity', f"Quantité{(' (' + unit + ')') if unit else ''}", True, '', ''),
+                              ('price', (f"Prix par {unit} ({self.currency})" if unit
+                                         else f"Prix unitaire ({self.currency})"), True, default_price, '')],
                        self.inputs, self._submit)
             add_fields(body, [('fees', "Frais (optionnel)", False, '', ''),
                               ('note', "Note (optionnel)", False, '', '')], self.inputs, self._submit)
@@ -509,6 +600,8 @@ class OrderDialog:
             amount_label = {'buy': "Montant", 'sell': "Montant encaissé"}[side]
             if self.kind == 'manual' and sell:
                 amount_label = "Prix de vente"
+            elif self.kind == 'manual' and self.asset_type in ('bond', 'collectible'):
+                amount_label = "Prix payé"
             add_fields(body, [('date', "Date de l'opération", True, today, "JJ/MM/AAAA"),
                               ('amount', f"{amount_label} ({self.currency})", True, '', '')],
                        self.inputs, self._submit)

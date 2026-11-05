@@ -8,6 +8,7 @@ Ce module contient :
 - asset_utils : Gestion des assets, carnets d'ordres, dettes et revenus
 - finance_store : dettes indépendantes, objectifs, historique du patrimoine
 - budget_store : catégories, dépenses et revenus du budget
+- calc_store : calculs et simulations enregistrés
 - crypto : chiffrement des exports
 """
 
@@ -43,6 +44,10 @@ from app.utils.asset_utils import (
     ASSET_TYPES,
     LOAN_KINDS,
     INCOME_KINDS,
+    METAL_UNITS,
+    METAL_TICKERS,
+    BOND_FREQUENCIES,
+    metal_price_factor,
     SCHEMA_VERSION,
     add_income_by_id,
     delete_income_by_id,
@@ -87,6 +92,13 @@ from app.utils.budget_store import (
     DEFAULT_CATEGORIES
 )
 
+from app.utils.calc_store import (
+    create_calculation,
+    get_calculations,
+    upsert_calculation,
+    delete_calculation
+)
+
 __all__ = [
     # json_utils
     'get_data_dir',
@@ -118,6 +130,10 @@ __all__ = [
     'ASSET_TYPES',
     'LOAN_KINDS',
     'INCOME_KINDS',
+    'METAL_UNITS',
+    'METAL_TICKERS',
+    'BOND_FREQUENCIES',
+    'metal_price_factor',
     'SCHEMA_VERSION',
     'add_income_by_id',
     'delete_income_by_id',
@@ -155,5 +171,10 @@ __all__ = [
     'add_budget_income',
     'delete_budget_income',
     'set_default_income',
-    'DEFAULT_CATEGORIES'
+    'DEFAULT_CATEGORIES',
+    # calc_store
+    'create_calculation',
+    'get_calculations',
+    'upsert_calculation',
+    'delete_calculation'
 ]
