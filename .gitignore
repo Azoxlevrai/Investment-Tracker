@@ -1,2 +1,6 @@
-data/
+# Ignore everything in data
+data/*
+
+# Except README.md
+!data/README.md
 __pycache__/
