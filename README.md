@@ -6,4 +6,4 @@ to use this app:
 run the install_dependencies.py 
 then the main.py to launch the app
 
-for any questions,bug, or issue related to the app contact met at azoxlevrai@gmail.com
+for any questions,bug, or issue related to the app contact me at azoxlevrai@gmail.com
