@@ -3,4 +3,11 @@ data/*
 
 # Except README.md
 !data/README.md
+!data/App-Logo.png
 __pycache__/
+
+# Build PyInstaller (app_executable.py)
+build/
+dist/
+*.spec
+*.exe

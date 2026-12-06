@@ -12,6 +12,7 @@ Ce module contient toutes les fonctions pour :
 
 import json
 import os
+import sys
 from typing import Any, Dict, List, Optional
 
 
@@ -22,9 +23,14 @@ def get_data_dir() -> str:
     Returns:
         str: Chemin absolu vers le dossier data
     """
-    # Remonter de 2 niveaux depuis ce fichier : app/utils/ -> app/ -> Investment tracker/
-    current_dir = os.path.dirname(os.path.abspath(__file__))
-    project_dir = os.path.dirname(os.path.dirname(current_dir))
+    # En exécutable (PyInstaller) : data/ à côté du .exe, pas dans le
+    # dossier temporaire d'extraction. Sinon, remonter de 2 niveaux depuis
+    # ce fichier : app/utils/ -> app/ -> Investment tracker/
+    if getattr(sys, 'frozen', False):
+        project_dir = os.path.dirname(sys.executable)
+    else:
+        current_dir = os.path.dirname(os.path.abspath(__file__))
+        project_dir = os.path.dirname(os.path.dirname(current_dir))
     data_dir = os.path.join(project_dir, 'data')
     
     # Créer le dossier s'il n'existe pas

@@ -19,6 +19,7 @@ Utilisation dans une page :
 
 import json
 import os
+import sys
 import zlib
 import tkinter as tk
 import tkinter.font as tkfont
@@ -26,8 +27,12 @@ from pathlib import Path
 from tkinter import ttk
 from typing import Callable, Dict, List
 
-# data/settings.json à la racine du projet (app/Ui/theme.py -> racine = parents[2])
-SETTINGS_FILE = Path(__file__).resolve().parents[2] / "data" / "settings.json"
+# data/settings.json à la racine du projet
+# (app/Ui/theme.py -> racine = parents[2] ; en exécutable : à côté du .exe)
+if getattr(sys, 'frozen', False):
+    SETTINGS_FILE = Path(sys.executable).resolve().parent / "data" / "settings.json"
+else:
+    SETTINGS_FILE = Path(__file__).resolve().parents[2] / "data" / "settings.json"
 
 NBSP = "\u00a0"
 
